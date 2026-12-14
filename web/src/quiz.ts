@@ -8,6 +8,7 @@ export type QuizQuestion = {
   options: string[]
   answer: string
   explanation: string
+  revised?: boolean
 }
 
 function hash(value: string) {
@@ -30,6 +31,8 @@ export function buildCaseQuiz(caseUid: string, chart: Chart, methods: string[], 
   const hidden = hiddenStemsFor(dayBranch).join('、')
   const nayin = nayinFor(chart.day_pillar)
   const method = methods[0] || methodPool[0]
+  const distractors = methodPool.filter(tag => !methods.includes(tag))
+  const revised = methods.length > 0 && optionsFor(method, methodPool, `${caseUid}:method`).some(option => option !== method && methods.includes(option))
   const hiddenPool = HIDDEN_STEMS.map((item) => item.stems.join('、'))
   const nayinPool = NAYIN.map((item) => item.name)
   const pillarPool = NAYIN.flatMap((item) => item.pillars)
@@ -74,10 +77,11 @@ export function buildCaseQuiz(caseUid: string, chart: Chart, methods: string[], 
       explanation: `六十甲子纳音表中，${chart.day_pillar}对应${nayin}。`,
     },
     ...relationQuestions,
-    methods.length ? {
+    methods.length && new Set(distractors).size >= 3 ? {
+      revised,
       id: 'method',
       prompt: '以下哪一项被资料库标记为本案例的方法？',
-      options: optionsFor(method, methodPool, `${caseUid}:method`),
+      options: optionsFor(method, distractors, `${caseUid}:method`),
       answer: method,
       explanation: `本案例的方法标签包含“${method}”。这只是资料库标签，不代表唯一解释。`,
     } : {

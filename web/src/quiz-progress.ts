@@ -40,6 +40,31 @@ export function parseQuizAnswers(body?: string): Record<string, string> {
   }
 }
 
+export function quizAnswers(record: LocalRecord | undefined, questions: QuizQuestion[]) {
+  const answers = parseQuizAnswers(record?.body)
+  if (!record?.revision && questions.some(q => q.revised)) delete answers.method
+  return answers
+}
+
+// LAN HTTP may not expose crypto.randomUUID; getRandomValues works there too.
+export function newRound() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('')
+}
+
+export function shuffled(options: string[], seed: string) {
+  let value = 17
+  for (const c of seed) value = Math.imul(value ^ c.charCodeAt(0), 16777619)
+  const result = options.slice()
+  for (let i = result.length - 1; i > 0; i--) {
+    value ^= value << 13
+    value ^= value >>> 17
+    value ^= value << 5
+    const j = (value >>> 0) % (i + 1)
+    ;[result[i], result[j]] = [result[j], result[i]]
+  }
+  return result
+}
+
 export function evaluateQuizCases(db: LocalStudyDatabase, cases: QuizCaseSource[], records: LocalRecord[]) {
   const methodPool = db.query<{ tag: string }>("SELECT tag FROM tags WHERE kind='method' GROUP BY tag ORDER BY COUNT(*) DESC").map((item) => item.tag)
   const charts = db.query<Chart>(`SELECT ch.* FROM charts ch
@@ -52,7 +77,7 @@ export function evaluateQuizCases(db: LocalStudyDatabase, cases: QuizCaseSource[
   return new Map(cases.map((item) => {
     const chart = chartIndex.get(item.case_uid)
     const questions = chart ? buildCaseQuiz(item.case_uid, chart, item.methods ? item.methods.split('|').filter(Boolean) : [], methodPool) : []
-    const answers = parseQuizAnswers(recordIndex.get(item.case_uid)?.body)
+    const answers = quizAnswers(recordIndex.get(item.case_uid), questions)
     const answeredQuestions = questions.filter((question) => Boolean(answers[question.id]))
     const wrong = answeredQuestions.filter((question) => answers[question.id] !== question.answer)
     const evaluation: QuizEvaluation = {

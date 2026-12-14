@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
 import { chromium } from 'playwright-core'
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url))
@@ -102,7 +103,7 @@ try {
   await page.locator('.case-sticky-tools .back-button').click()
   await page.locator('.smart-search-row input').waitFor()
   assert(await page.locator('.smart-search-row input').inputValue() === '婚姻', '从案例返回后应恢复自然条件。')
-  await page.locator('.filter-disclosure summary').click()
+  assert(await page.locator('.filter-disclosure[open]').count()===1, '返回后筛选面板应保持展开')
   assert(await page.locator('.filter-group').first().getByRole('button', { name: '甲', exact: true }).getAttribute('class') === 'active', '从案例返回后应恢复结构化筛选。')
 
   await page.goto(`${base}#/training-card/Z001`)
@@ -120,7 +121,8 @@ try {
   assert(await page.locator('.chart-foundations,.chart-relations').count() === 0, '到期复习在揭示前不应显示提示。')
   await putRecord(page, { ...caseReview, nextReviewAt: '2099-01-01T00:00:00.000Z' })
 
-  const recordBase = { id: 'quiz:Z001', kind: 'quiz', caseUid: 'Z001', completed: true, updatedAt: new Date().toISOString() }
+  const recordBase = {
+    revision: 2, id: 'quiz:Z001', kind: 'quiz', caseUid: 'Z001', completed: true, updatedAt: new Date().toISOString() }
   await putRecord(page, {
     ...recordBase,
     body: JSON.stringify({ 'day-stem': 'old', 'hidden-stems': 'old', nayin: 'old', method: 'old' }),
@@ -177,6 +179,7 @@ try {
       records: [{ id: 'practice:backup-smoke', kind: 'practice', caseUid: 'Z003', body: 'smoke', completed: false, updatedAt: new Date().toISOString() }],
     })),
   })
+  await settings.getByRole('button', { name: '仅导入新增' }).click()
   await page.waitForFunction(() => document.querySelector('.inline-message')?.textContent?.includes('已导入 1 条'))
   const downloadPromise = page.waitForEvent('download')
   await settings.getByRole('button', { name: '导出备份' }).click()
@@ -195,6 +198,78 @@ try {
   await page.waitForFunction(() => document.querySelector('.inline-message')?.textContent?.includes('kind 无效'))
   await settings.getByRole('button', { name: '完成' }).click()
 
+  await page.goto(base + '#/quiz/Z037')
+  await page.locator('.quiz-options button').first().click()
+  await waitForRecord(page, 'quiz:Z037')
+  await page.reload()
+  await page.locator('.quiz-question.answered').waitFor()
+  assert(await page.locator('.quiz-question.answered').count() === 1, '中途续答失败')
+  await page.goto(base + '#/case/Z037')
+  const editor = page.locator('.case-note-dock textarea')
+  await editor.waitFor()
+  const openSettings = () => page.getByRole('button', { name:'打开设置' }).click()
+  const upload = async (records) => backupInput.setInputFiles({name:'note.json',mimeType:'application/json',
+    buffer:Buffer.from(JSON.stringify({format:'linzhonggui-notes',version:1,records}))})
+  const empty = { id:'case:Z037',kind:'case',caseUid:'Z037',body:'',updatedAt:new Date().toISOString(),nextReviewAt:'2099-01-01T00:00:00Z' }
+  await openSettings()
+  await upload([empty])
+  await settings.getByText('仅导入新增').click()
+  await settings.getByText(/已导入 1 条/).waitFor()
+  const roundTrip = page.waitForEvent('download')
+  await settings.getByText('导出备份').click()
+  await backupInput.setInputFiles(await (await roundTrip).path())
+  await settings.getByText(/冲突 0 条/).waitFor()
+  await upload([{...empty,body:'导入新笔记'}])
+  await settings.getByText('用备份替换冲突项').click()
+  await settings.getByText(/已导入 1 条/).waitFor()
+  await page.waitForTimeout(2100)
+  await page.reload()
+  await editor.waitFor()
+  assert(await editor.inputValue() === '导入新笔记','导入后旧编辑器覆盖了新笔记')
+  await openSettings()
+  page.once('dialog',dialog=>dialog.accept())
+  await settings.getByText('撤回上次导入').click()
+  await settings.getByText(/已恢复到上次/).waitFor()
+  await page.keyboard.press('Escape')
+  await editor.waitFor()
+  assert(await editor.inputValue() === '', '恢复快照未同步到编辑器')
+  await openSettings()
+  const fileInput = settings.locator('input[type=file]').first()
+  page.once('dialog',dialog=>dialog.accept())
+  await fileInput.setInputFiles({name:'broken.sqlite',mimeType:'application/octet-stream',buffer:Buffer.from('bad')})
+  await page.waitForFunction(()=>document.querySelector('.app-shell'))
+  await page.reload()
+  await editor.waitFor()
+  console.log('PASS  quiz draft, blank note, real backup round trip, conflict, undo and failed database switch')
+
+  for(const uid of ['Z023','Z037','Z059']){
+    await page.goto(base+'#/lesson/'+uid)
+    for(let i=0;i<3;i++) await page.locator('.lesson-step').nth(i).locator('.quiz-options button').first().click()
+    await page.getByText('定位反馈').click()
+    await page.locator('.source-hit').waitFor()
+    await page.locator('.case-sticky-tools .back-button').click()
+    await page.getByText('定位原文依据').waitFor()
+  }
+  const lesson = {id:'lesson:Z023',kind:'lesson',caseUid:'Z023',revision:1,body:JSON.stringify({feedback:'prior'}),completed:true,nextReviewAt:'2025-01-01T00:00:00Z',updatedAt:new Date().toISOString()}
+  await putRecord(page,lesson)
+  await page.reload()
+  await page.locator('.app-shell').waitFor()
+  await page.goto(base+'#/lesson/Z023/review')
+  await page.locator('.lesson-step').waitFor()
+  assert(await page.locator('.lesson-step').count()===1 && !await page.locator('.guided blockquote').count(),'隔日只练反馈，作答前不泄露原文')
+  await page.locator('.lesson-step .quiz-options button').first().click()
+  await page.getByText('定位反馈').waitFor()
+  for(const width of [360,390,430]){
+    await page.setViewportSize({width,height:844})
+    await page.goto(base+'#/case/Z111')
+    await page.locator('.chart-switch button').nth(1).click()
+    assert(await page.locator('.pillars.dense').evaluate(e=>e.scrollWidth<=e.clientWidth && e.children.length===4),'四柱应同屏显示')
+  }
+  await page.setViewportSize({width:1280,height:900})
+  console.log('PASS  guided readings, feedback anchors, chart switching, 360/390/430px')
+  await page.goto(base+'#/training/workflows/marriage')
+  await page.locator('.workflow-evidence button').first().waitFor()
+  assert(await page.locator('.workflow-evidence button').count()===13, '本地专题引用应完整')
   const routeChecks = [
     ['#/home', '.hero-panel'],
     ['#/training/quiz', '.quiz-catalog'],
@@ -221,6 +296,43 @@ try {
     assert(await page.locator('.empty-state').count() === 0, `${hash} 不应进入未找到状态。`)
   }
 
+  await page.goto(base+'#/cases')
+  const search=page.locator('#smart-search')
+  await page.getByText('清除全部条件').click()
+  // Use local fixtures; never embed a person's four pillars in the published repository.
+  const sqlite=new DatabaseSync(fileURLToPath(new URL('../../db/zhou.sqlite',import.meta.url)),{readOnly:true})
+  const pillars = (uid,index)=>Object.values(sqlite.prepare('SELECT year_pillar,month_pillar,day_pillar,hour_pillar FROM charts WHERE case_uid=? AND chart_index=?').get(uid,index))
+  const firstChart=pillars('Z001',1).join(' ')
+  const secondChart=pillars('Z111',2).join('')
+  sqlite.close()
+  for(const [term,count] of [[firstChart,1],['三合',7],['六合',57],['合局',60],['已核实失误',1],[secondChart,1]]){
+    await search.fill(term)
+    await page.waitForFunction(n=>document.querySelectorAll('.case-card').length===n,count)
+  }
+  await page.locator('.case-card').click()
+  await page.locator('.chart-switch [aria-pressed=true]').waitFor()
+  assert((await page.locator('.chart-switch [aria-pressed=true]').innerText()).includes('第 2 盘'),'匹配应定位到第二盘')
+  await openSettings()
+  await settings.locator('input[type=checkbox]').check()
+  await page.keyboard.press('Escape')
+  await page.goto(base+'#/cases')
+  await search.fill('')
+  await page.waitForFunction(()=>document.querySelectorAll('.case-card').length===107)
+  await page.goto(base+'#/case/Z007')
+  await page.locator('.protected-notice').waitFor()
+  await page.goto(base+'#/blind/R001/Z007')
+  await page.getByLabel('首次判断').fill('资料不足')
+  await page.getByText('锁定初判').click()
+  await page.getByText('揭示原文').click()
+  await page.getByLabel('核对依据').waitFor()
+  await page.reload()
+  await page.getByLabel('首次判断').waitFor()
+  assert(await page.getByLabel('首次判断').isEditable()===false,'揭示后不允许修改首答')
+  await page.locator('.blind-entry select').selectOption({label:'无法核实'})
+  await page.getByLabel('核对依据').fill('尚缺反馈')
+  await page.getByText('完成核对').click()
+  await page.getByText('已核对',{exact:true}).waitFor()
+  console.log('PASS  same-chart filter, tags vs structure, holdout protection and locked prediction')
   await page.reload()
   await page.locator('.app-shell').waitFor()
   const cachedLocalUrls = await page.evaluate(async () => {
@@ -233,6 +345,12 @@ try {
   })
   assert(cachedLocalUrls.length === 0, `Service Worker 不应缓存本地数据库或书籍：${cachedLocalUrls.join(', ')}`)
 
+  await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>true))
+  await page.context().setOffline(true)
+  await page.reload()
+  await page.locator('.app-shell').waitFor()
+  await page.context().setOffline(false)
+  console.log('PASS  offline reload and simulated due lesson')
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(`${base}#/case/Z001`)
   await page.locator('.mobile-note-toggle').click()

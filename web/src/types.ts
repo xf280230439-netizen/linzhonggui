@@ -1,4 +1,4 @@
-export type RouteName = 'home' | 'training' | 'quiz' | 'library' | 'rules' | 'cases' | 'case' | 'rule' | 'training-card' | 'blind' | 'practice'
+export type RouteName = 'home' | 'lesson' | 'training' | 'quiz' | 'library' | 'rules' | 'cases' | 'case' | 'rule' | 'training-card' | 'blind' | 'practice'
 
 export type Route = {
   name: RouteName
@@ -14,7 +14,7 @@ export type DatabaseAsset = {
   bytes: ArrayBuffer
 }
 
-export type LocalRecordKind = 'case' | 'training' | 'quiz' | 'blind' | 'practice' | 'foundation'
+export type LocalRecordKind = 'lesson' | 'case' | 'training' | 'quiz' | 'blind' | 'practice' | 'foundation'
 
 export type LocalRecord = {
   id: string
@@ -28,6 +28,17 @@ export type LocalRecord = {
   confidence?: number
   quizScore?: number
   quizTotal?: number
+  revision?: number
+  chartId?: string
+  focusIds?: string[]
+  optionSeed?: string
+  legacyMethod?: string
+  exposure?: string
+  firstAt?: string
+  checked?: string
+  correction?: string
+  reference?: string
+  attempts?: { question: string; answer: string; at: string; round: string; correct: boolean }[]
   lastReviewedAt?: string
   nextReviewAt?: string
   updatedAt: string

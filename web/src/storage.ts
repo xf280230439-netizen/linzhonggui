@@ -29,6 +29,18 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   })
 }
 
+async function commit(stores: string[], write: (tx: IDBTransaction) => void) {
+  const db = await openLocalDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(stores, 'readwrite')
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error || new Error('写入未完成，请检查存储空间并重试。'))
+      try { write(tx) } catch (error) { tx.abort(); reject(error) }
+    })
+  } finally { db.close() }
+}
+
 export async function getDatabaseAsset(): Promise<DatabaseAsset | undefined> {
   const db = await openLocalDb()
   try {
@@ -39,21 +51,11 @@ export async function getDatabaseAsset(): Promise<DatabaseAsset | undefined> {
 }
 
 export async function saveDatabaseAsset(asset: DatabaseAsset): Promise<void> {
-  const db = await openLocalDb()
-  try {
-    await requestResult(db.transaction(ASSETS, 'readwrite').objectStore(ASSETS).put(asset))
-  } finally {
-    db.close()
-  }
+  await commit([ASSETS], tx => tx.objectStore(ASSETS).put(asset))
 }
 
 export async function removeDatabaseAsset(): Promise<void> {
-  const db = await openLocalDb()
-  try {
-    await requestResult(db.transaction(ASSETS, 'readwrite').objectStore(ASSETS).delete('database'))
-  } finally {
-    db.close()
-  }
+  await commit([ASSETS], tx => tx.objectStore(ASSETS).delete('database'))
 }
 
 export async function getLocalRecord(id: string): Promise<LocalRecord | undefined> {
@@ -75,26 +77,48 @@ export async function getAllLocalRecords(): Promise<LocalRecord[]> {
 }
 
 export async function saveLocalRecord(record: LocalRecord): Promise<void> {
-  const db = await openLocalDb()
-  try {
-    await requestResult(db.transaction(RECORDS, 'readwrite').objectStore(RECORDS).put(record))
-  } finally {
-    db.close()
-  }
+  await commit([RECORDS], tx => {
+    const store=tx.objectStore(RECORDS)
+    if (record.kind!=='blind') { store.put(record); return }
+    const read = store.get(record.id)
+    read.onsuccess=()=>{
+      const prior=read.result as LocalRecord | undefined
+      if (prior && (prior.body!==record.body || prior.firstAt!==record.firstAt || prior.revealed && !record.revealed)) {
+        tx.abort()
+        return
+      }
+      store.put(record)
+    }
+  })
 }
 
-export async function importLocalRecords(records: LocalRecord[]): Promise<void> {
+export async function getSnapshot(): Promise<LocalRecord[] | undefined> {
   const db = await openLocalDb()
   try {
-    const transaction = db.transaction(RECORDS, 'readwrite')
-    const store = transaction.objectStore(RECORDS)
-    for (const record of records) store.put(record)
-    await new Promise<void>((resolve, reject) => {
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => reject(transaction.error)
-      transaction.onabort = () => reject(transaction.error)
-    })
-  } finally {
-    db.close()
-  }
+    const snapshot = await requestResult(db.transaction(ASSETS).objectStore(ASSETS).get('before-import'))
+    return snapshot?.records
+  } finally { db.close() }
+}
+
+export async function importLocalRecords(records: LocalRecord[], expected: LocalRecord[], restore = false) {
+  await commit([ASSETS, RECORDS], tx => {
+    const store = tx.objectStore(RECORDS)
+    const read = store.getAll()
+    read.onsuccess = () => {
+      // Check again under the write lock, including edits in other tabs.
+      const before = read.result as LocalRecord[]
+      const map = new Map(expected.map(item => [item.id, JSON.stringify(item)]))
+      if (before.length !== expected.length || before.some(item => map.get(item.id) !== JSON.stringify(item))) {
+        tx.abort()
+        return
+      }
+      tx.objectStore(ASSETS).put({ key: 'before-import', records: before })
+      if (restore) store.clear()
+      for (const record of records) {
+        const prior=expected.find(r=>r.id===record.id)
+        if(!restore && prior?.kind==='blind' && (record.body!==prior.body || record.firstAt!==prior.firstAt)) { tx.abort(); return }
+        store.put(record)
+      }
+    }
+  })
 }
